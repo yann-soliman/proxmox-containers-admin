@@ -49,17 +49,34 @@ case "$ID" in
     printf 'PVE_SYSTEM_APT %s\n' "$n"
     ;;
   alpine)
+    unsafe='^(WARNING|ERROR)|\) (Purging|Downgrading|Removing) '
+    prewarning='WARNING: This simulation might not reliable as a preupgrade is available.'
+    pre_count=0
     plan=$(apk --no-cache upgrade --simulate 2>&1)
     printf '%s\n' "$plan"
-    if printf '%s\n' "$plan" | grep -Eq '^(WARNING|ERROR)|\) Purging |\) Downgrading '; then exit 25; fi
-    n=$(printf '%s\n' "$plan" | awk '/^\([0-9]+\/[0-9]+\)/{n++} END{print n+0}')
+    if printf '%s\n' "$plan" | grep -Fvx "$prewarning" | grep -Eq "$unsafe"; then exit 25; fi
+    if printf '%s\n' "$plan" | grep -Fxq "$prewarning"; then
+      pre=$(apk --no-cache upgrade --preupgrade-only --simulate 2>&1) || { printf '%s\n' "$pre"; exit 25; }
+      printf '%s\n' "$pre"
+      # Fail closed on unexpected output or changes outside the APK toolchain.
+      pre_count=$(printf '%s\n' "$pre" | awk '
+        /^\([[:space:]]*[0-9]+\/[0-9]+\) Upgrading (apk-tools|libapk) \(/ { if ($(NF-3) == "apk-tools") apk++; n++; next }
+        /^Preupgrading:$|^OK: |^[[:space:]]*$/ { next }
+        { bad=1 }
+        END { if (bad || apk != 1) exit 1; print n }') || exit 25
+      apk --no-cache upgrade --preupgrade-only
+      plan=$(apk --no-cache upgrade --simulate 2>&1)
+      printf '%s\n' "$plan"
+      if printf '%s\n' "$plan" | grep -Eq "$unsafe"; then exit 25; fi
+    fi
+    n=$(printf '%s\n' "$plan" | awk '/^\([[:space:]]*[0-9]+\/[0-9]+\)/{n++} END{print n+0}')
     if [ "$n" -gt 0 ]; then
       apk --no-cache upgrade
       post=$(apk --no-cache upgrade --simulate 2>&1)
       printf '%s\n' "$post"
-      if printf '%s\n' "$post" | grep -Eq '^(WARNING|ERROR|\([0-9]+/[0-9]+\))'; then exit 26; fi
+      if printf '%s\n' "$post" | grep -Eq "${unsafe}|^\([[:space:]]*[0-9]+/[0-9]+\)"; then exit 26; fi
     fi
-    printf 'PVE_SYSTEM_APK %s\n' "$n"
+    printf 'PVE_SYSTEM_APK %s\n' "$((pre_count + n))"
     ;;
   *) printf 'PVE_SYSTEM_UNSUPPORTED\n' ;;
 esac
@@ -260,7 +277,7 @@ def run_guest(g, c, phase_arg, run):
         if profile["name"] != g["name"]:
             g["application"] = {"status": "needs_attention", "reason": "profile name mismatch"}
         elif system and g["system"]["status"] not in ("current", "updated"):
-            g["application"] = {"status": "needs_attention", "reason": "system phase did not pass"}
+            g["application"] = {"status": "skipped_system_failed", "reason": "system phase did not pass"}
         elif recheck(g) != "eligible":
             g["application"] = {"status": "needs_attention", "reason": "guest state changed"}
         else:

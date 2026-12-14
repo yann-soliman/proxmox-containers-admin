@@ -145,7 +145,7 @@ class Weekly(unittest.TestCase):
     def test_app_never_runs_when_system_failed(self):
         rc, report, trace = self.run_case(["--only", "210"], extra_env={"TEST_SYSTEM": "22"})
         self.assertEqual(rc, 2)
-        self.assertEqual(report["guests"][0]["application"]["status"], "needs_attention")
+        self.assertEqual(report["guests"][0]["application"]["status"], "skipped_system_failed")
         self.assertEqual(sum(x.startswith("exec ") for x in trace), 1)
 
     def test_invalid_config_is_rejected_before_guest_access(self):
@@ -169,6 +169,53 @@ class Weekly(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("another maintenance run is in progress", error)
         self.assertEqual(trace, [])
+
+    def test_apk_preupgrade_is_bounded_and_rechecks_full_plan(self):
+        body = runpy.run_path(str(RUNNER))["SYSTEM"].replace(". /etc/os-release", "ID=alpine")
+        warning = "WARNING: This simulation might not reliable as a preupgrade is available."
+        step = "(1/1) Upgrading apk-tools (3.0.11-r0 -> 3.0.12-r0)"
+        simulate = "--no-cache upgrade --simulate"
+        pre_simulate = "--no-cache upgrade --preupgrade-only --simulate"
+        pre_apply = "--no-cache upgrade --preupgrade-only"
+        apply = "--no-cache upgrade"
+        pkg = "( 1/10) Upgrading samba (4.23.8-r0 -> 4.23.14-r0)"
+        full = [simulate, pre_simulate, pre_apply, simulate, apply, simulate]
+        for extra, pre, again, post, code, calls, count in (
+            ("", step, pkg, "", 0, full, 2),
+            ("", step, pkg, pkg, 26, full, None),
+            ("", step, "", "", 0, [simulate, pre_simulate, pre_apply, simulate], 1),
+            ("\nWARNING: repository unavailable", step, "", "", 25, [simulate], None),
+            ("", "(1/1) Purging samba (4.23.8-r0)", "", "", 25, [simulate, pre_simulate], None),
+            ("", "", "", "", 25, [simulate, pre_simulate], None),
+            ("", pkg, "", "", 25, [simulate, pre_simulate], None),
+            ("", step, warning, "", 25, [simulate, pre_simulate, pre_apply, simulate], None),
+        ):
+            with self.subTest(extra=extra, pre=pre, again=again, post=post), tempfile.TemporaryDirectory() as temp:
+                d = pathlib.Path(temp)
+                (d / "df").write_text("#!/bin/sh\nprintf 'fs 999999 0 999999 0%% /\\n'\n")
+                (d / "apk").write_text("""#!/bin/sh
+printf '%s\\n' "$*" >> "$TEST_DIR/trace"
+case "$*" in
+ '--no-cache upgrade --simulate')
+   if [ -f "$TEST_DIR/done" ]; then printf '%s\n' "$TEST_POST"
+   elif [ -f "$TEST_DIR/pre" ]; then printf '%s\\n' "$TEST_AGAIN"
+   else printf '%s\\n' "$TEST_FIRST"; fi;;
+ '--no-cache upgrade --preupgrade-only --simulate') printf 'Preupgrading:\\n%s\\n' "$TEST_PRE";;
+ '--no-cache upgrade --preupgrade-only') touch "$TEST_DIR/pre";;
+ '--no-cache upgrade') touch "$TEST_DIR/done";;
+ *) exit 99;;
+esac
+""")
+                for name in ("df", "apk"):
+                    (d / name).chmod(0o755)
+                result = subprocess.run(["sh", "-c", body], capture_output=True, text=True, timeout=5, env={
+                    **os.environ, "PATH": temp + ":" + os.environ["PATH"], "TEST_DIR": temp,
+                    "TEST_FIRST": warning + extra + "\n" + step, "TEST_PRE": pre, "TEST_AGAIN": again, "TEST_POST": post,
+                })
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertEqual((d / "trace").read_text().splitlines(), calls)
+                if count is not None:
+                    self.assertIn(f"PVE_SYSTEM_APK {count}\n", result.stdout)
 
     def test_legacy_apt_warning_stops_before_upgrade(self):
         body = runpy.run_path(str(RUNNER))["SYSTEM"].replace(". /etc/os-release", "ID=debian")
