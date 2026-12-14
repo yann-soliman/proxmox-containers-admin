@@ -26,7 +26,7 @@ Sur un LXC de test en marche, remplacer `200` par son VMID. **Ce n’est pas un 
 /usr/local/sbin/pve-lxc-weekly --only 200 --phase system --no-notify
 ```
 
-Debian, Ubuntu et Devuan utilisent un rafraîchissement strict d’APT suivi d’un `upgrade` **sans suppression de paquet**, avec vérification des versions installées. Un avertissement ou une erreur au rafraîchissement bloque l’installation, même sur un ancien APT qui renvoie `0`. Alpine utilise APK après simulation. Une distribution non gérée donne un avertissement, sans action. Une mise à jour de paquet peut redémarrer un service via ses propres scripts, même si le programme ne redémarre jamais un LXC.
+Debian, Ubuntu et Devuan utilisent un rafraîchissement strict d’APT suivi d’un `upgrade` **sans suppression de paquet**, avec vérification des versions installées. Un avertissement ou une erreur au rafraîchissement bloque l’installation, même sur un ancien APT qui renvoie `0`. Alpine utilise APK après simulation. Si APK signale précisément qu’un préupgrade est nécessaire, le runner simule le préupgrade natif et ne l’exécute qu’une fois, uniquement si le plan contient une mise à niveau d’`apk-tools` et au plus celle de `libapk`. Une nouvelle simulation complète doit ensuite passer sans avertissement. Une distribution non gérée donne un avertissement, sans action. Une mise à jour de paquet peut redémarrer un service via ses propres scripts, même si le programme ne redémarre jamais un LXC.
 
 Les transactions système et applicatives n’ont pas de délai global qui les tuerait en cours d’installation. Une commande bloquée peut donc retenir le verrou et empêcher le prochain passage. Les opérations qui ont leur propre délai (connexions APT, sondes Grafana, inventaire) le conservent. En cas d’interruption, vérifier l’état du gestionnaire de paquets (par exemple `dpkg --audit`) avant toute relance ; aucune réparation automatique n’est effectuée.
 
@@ -55,6 +55,8 @@ Le profil lance `PHS_SILENT=1 /usr/bin/update` dans le LXC. Le script Community 
 ### Notifications (facultatives)
 
 Le rapport JSON et les journaux détaillés restent dans le répertoire privé `state_dir`, dans un sous-répertoire par exécution. Les notifications n’embarquent pas ces journaux. Pour activer Gotify, ajouter un objet `gotify` contenant `url` (URL complète de l’endpoint `/message` sans paramètres ni redirection) et `token` (jeton **d’application**, pas un jeton de lecture). Indiquer l’adresse HTTPS de son serveur. Configurer cette valeur directement sur le nœud, dans le fichier mode `0600` : jamais dans Git, le cron, les arguments CLI ou un rapport. Le rapport enregistre l’ID du message renvoyé par Gotify ; la réception sur un téléphone demande un test séparé.
+
+`skipped_system_failed` signifie que la mise à jour applicative n’a pas été lancée parce que la phase système n’a pas abouti. Si vous analysez automatiquement les rapports JSON ou Gotify, acceptez ce statut dans les résultats applicatifs par LXC et dans leur agrégat. Signalez le problème système sans compter un deuxième échec pour l’application.
 
 Le champ `mail_to` est optionnel et nécessite `/usr/sbin/sendmail` fonctionnel. Il envoie un résumé en cas d’avertissement. `patchmon_report` est désactivé par défaut ; s’il est activé, le script appelle l’agent Patchmon existant après une phase système réussie.
 
